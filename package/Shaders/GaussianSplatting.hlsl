@@ -89,6 +89,55 @@ float3 CalcCovariance2D(float3 worldPos, float3 cov3d0, float3 cov3d1, float4x4 
     return float3(cov._m00, cov._m01, cov._m11);
 }
 
+// Parameterized covariance projection. projParams = (focalX, focalY, offX, offY)
+// where focalX/focalY are pixel focal lengths (screenSize * (2*near/(r-l)) / 2)
+// and offX/offY are the off-center terms ((r+l)/(r-l), etc.). For symmetric
+// projections off = (0,0) and this is equivalent to CalcCovariance2D.
+float3 CalcCovariance2D(float3 worldPos, float3 cov3d0, float3 cov3d1, float4x4 matrixV, float4 projParams, float4 screenParams)
+{
+    float4x4 viewMatrix = matrixV;
+    float3 viewPos = mul(viewMatrix, float4(worldPos, 1)).xyz;
+
+    float focalX = projParams.x;
+    float focalY = projParams.y;
+    float offX = projParams.z;
+    float offY = projParams.w;
+
+    // Angular frustum half-extents in tan units, derived from off-center factors.
+    // tanL = (offX - 1) / amtX, where amtX = 2n/(r-l). Since focalX = screenW * amtX/2,
+    // amtX = 2*focalX/screenW. So tanL = (offX-1) * screenW / (2*focalX).
+    float amtX = 2.0 * focalX / screenParams.x;
+    float amtY = 2.0 * focalY / screenParams.y;
+    float tanL = (offX - 1.0) / amtX;
+    float tanR = (offX + 1.0) / amtX;
+    float tanT = (offY + 1.0) / amtY;
+    float tanB = (offY - 1.0) / amtY;
+    float limX = max(abs(tanL), abs(tanR)) * 1.3;
+    float limY = max(abs(tanT), abs(tanB)) * 1.3;
+    viewPos.x = clamp(viewPos.x / viewPos.z, -limX, limX) * viewPos.z;
+    viewPos.y = clamp(viewPos.y / viewPos.z, -limY, limY) * viewPos.z;
+
+    float3x3 J = float3x3(
+        focalX / viewPos.z, 0.0, -(focalX * viewPos.x) / (viewPos.z * viewPos.z),
+        0.0, focalY / viewPos.z, -(focalY * viewPos.y) / (viewPos.z * viewPos.z),
+        0.0, 0.0, 0.0
+    );
+
+    float3x3 W = (float3x3)viewMatrix;
+    float3x3 T = mul(J, W);
+    float3x3 V = float3x3(
+        cov3d0.x, cov3d0.y, cov3d0.z,
+        cov3d0.y, cov3d1.x, cov3d1.y,
+        cov3d0.z, cov3d1.y, cov3d1.z
+    );
+    float3x3 cov = mul(T, mul(V, transpose(T)));
+
+    // Low pass filter to make each splat at least 1px size.
+    cov._m00 += 0.3;
+    cov._m11 += 0.3;
+    return float3(cov._m00, cov._m01, cov._m11);
+}
+
 float3 CalcConic(float3 cov2d)
 {
     float det = cov2d.x * cov2d.z - cov2d.y * cov2d.y;

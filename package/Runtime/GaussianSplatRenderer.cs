@@ -317,6 +317,7 @@ namespace GaussianSplatting.Runtime
             public static readonly int MatrixMV = Shader.PropertyToID("_MatrixMV");
             public static readonly int MatrixObjectToWorld = Shader.PropertyToID("_MatrixObjectToWorld");
             public static readonly int MatrixWorldToObject = Shader.PropertyToID("_MatrixWorldToObject");
+            public static readonly int ProjParams = Shader.PropertyToID("_ProjParams");
             public static readonly int VecScreenParams = Shader.PropertyToID("_VecScreenParams");
             public static readonly int VecWorldSpaceCameraPos = Shader.PropertyToID("_VecWorldSpaceCameraPos");
             public static readonly int CameraTargetTexture = Shader.PropertyToID("_CameraTargetTexture");
@@ -591,12 +592,28 @@ namespace GaussianSplatting.Runtime
             Vector4 screenPar = new Vector4(eyeW != 0 ? eyeW : screenW, eyeH != 0 ? eyeH : screenH, 0, 0);
             Vector4 camPos = cam.transform.position;
 
+            // Derive projection parameters from the RAW CPU projection matrix. For symmetric
+            // perspective this yields off = (0,0), exactly reproducing CalcCovariance2D; for
+            // off-center it extracts the (l,r,t,b)-derived factors without ever passing a
+            // matrix across the CPU/GPU boundary.
+            Matrix4x4 p = cam.projectionMatrix;
+            float amtX = p.m00;                    // = 2n / (r - l)
+            float amtY = p.m11;                    // = 2n / (t - b)
+            float offX = p.m02;                    // = (r + l) / (r - l)
+            float offY = p.m12;                    // = (t + b) / (t - b)
+            Vector4 projParams = new Vector4(
+                screenPar.x * amtX * 0.5f,         // focalX (pixels)
+                screenPar.y * amtY * 0.5f,         // focalY (pixels)
+                offX,
+                offY);
+
             // calculate view dependent data for each splat
             SetAssetDataOnCS(cmb, KernelIndices.CalcViewData);
 
             cmb.SetComputeMatrixParam(m_CSSplatUtilities, Props.MatrixMV, matView * matO2W);
             cmb.SetComputeMatrixParam(m_CSSplatUtilities, Props.MatrixObjectToWorld, matO2W);
             cmb.SetComputeMatrixParam(m_CSSplatUtilities, Props.MatrixWorldToObject, matW2O);
+            cmb.SetComputeVectorParam(m_CSSplatUtilities, Props.ProjParams, projParams);
 
             cmb.SetComputeVectorParam(m_CSSplatUtilities, Props.VecScreenParams, screenPar);
             cmb.SetComputeVectorParam(m_CSSplatUtilities, Props.VecWorldSpaceCameraPos, camPos);
